@@ -3,19 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Classroom</title>
+<title>Academia</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <style>
-:root{--bg:#f6f7f9;--ink:#1b2430;--mut:#5d6b7c;--line:#d5dbe3;--acc:#0e6b66;--card:#fff;--bad:#b3261e}
-@media(prefers-color-scheme:dark){:root{--bg:#12171d;--ink:#e6ebf1;--mut:#97a4b4;--line:#2a343f;--acc:#4fc3bb;--card:#1a212a;--bad:#f2867f}}
+:root{--bg:#0f1f3d;--ink:#f1ead8;--mut:#a9b3c7;--line:#2c4170;--acc:#c9a24b;--card:#162a4f;--bad:#f2867f;--on:#0f1f3d}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
 main{max-width:860px;margin:0 auto;padding:16px}
-h1,h2{font-family:Georgia,serif;font-weight:600;margin:.4em 0}
-header{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;border-bottom:2px solid var(--ink);padding-bottom:8px;margin-bottom:16px}
+h1,h2{font-family:Georgia,serif;font-weight:600;margin:.4em 0;color:var(--acc)}
+header{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;border-bottom:2px solid var(--acc);padding-bottom:8px;margin-bottom:16px}
 nav{display:flex;flex-wrap:wrap;gap:4px}
 button,input,select{font:inherit;color:inherit;border:1px solid var(--line);background:var(--card);border-radius:4px;padding:7px 10px}
-button{cursor:pointer}button.on,button.pri{background:var(--acc);color:#fff;border-color:var(--acc)}
+button{cursor:pointer}button.on,button.pri{background:var(--acc);color:var(--on);border-color:var(--acc);font-weight:600}
 :focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 form.row,.item{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
 .item{justify-content:space-between;background:var(--card);border:1px solid var(--line);padding:8px 12px;border-radius:4px}
@@ -48,6 +47,12 @@ async function boot(){
     me=await run(sb.from('profiles').select('*').eq('id',session.user.id).single());
   }
   if(!me) return loginView();
+  if(me.banned){
+    await sb.auth.signOut();
+    app.innerHTML='<h1>Academia</h1><p>Your account has been suspended. Please contact your professor.</p><button class="pri" id="bk">Back</button>';
+    $('#bk').onclick=()=>boot();
+    return;
+  }
   me.role==='owner'?ownerView():studentView();
 }
 
@@ -55,7 +60,7 @@ async function boot(){
 async function loginView(){
   let hasOwner=true;
   try{const r=await sb.rpc('owner_exists');if(!r.error) hasOwner=!!r.data}catch(e){}
-  app.innerHTML=`<h1>Classroom</h1>
+  app.innerHTML=`<h1>Academia</h1>
   <h2>Student sign-in</h2>
   <form id="sf" class="col">
     <input name="name" placeholder="Full name (three parts)" required autocomplete="off">
@@ -96,11 +101,11 @@ async function loginView(){
 
 /* ---------- Instructor ---------- */
 async function ownerView(){
-  const tabs=['subjects','codes','lectures','quizzes','results','account'];
+  const tabs=['subjects','codes','students','lectures','quizzes','results','account'];
   app.innerHTML=`<header><h1>Instructor</h1><nav>${tabs.map(t=>`<button data-t="${t}" class="${t==tab?'on':''}">${t}</button>`).join('')}<button id="out">Sign out</button></nav></header><section id="v"></section>`;
   each(app,'[data-t]',b=>b.onclick=()=>{tab=b.dataset.t;qz=null;ownerView()});
   $('#out').onclick=logout;
-  await ({subjects:tSubjects,codes:tCodes,lectures:tLectures,quizzes:tQuizzes,results:tResults,account:tAccount})[tab]($('#v'));
+  await ({subjects:tSubjects,codes:tCodes,students:tStudents,lectures:tLectures,quizzes:tQuizzes,results:tResults,account:tAccount})[tab]($('#v'));
 }
 
 async function tSubjects(v){
@@ -121,7 +126,17 @@ async function tCodes(v){
     await run(sb.rpc('generate_codes',{p_kind:f.get('kind'),p_level:+f.get('level'),p_count:+f.get('n')}));ownerView()};
 }
 
-async function tLectures(v){
+async function tStudents(v){
+  const rows=await run(sb.from('profiles').select('id,full_name,national_id,level,banned,created_at').eq('role','student').order('created_at',{ascending:false}));
+  v.innerHTML=(rows.length?`<table><tr><th>Name</th><th>ID</th><th>Level</th><th>Status</th><th></th></tr>${rows.map(r=>`<tr><td>${esc(r.full_name)}</td><td>${esc(r.national_id)}</td><td>${r.level}</td><td>${r.banned?'banned':'active'}</td><td><button data-b="${r.id}" data-v="${r.banned}">${r.banned?'Unban':'Ban'}</button> <button data-d="${r.id}">Delete</button></td></tr>`).join('')}</table>`:'<p class="mut">No students have signed in yet.</p>');
+  each(v,'[data-b]',b=>b.onclick=async()=>{
+    const ban=b.dataset.v!=='true';
+    if(ban && !confirm('Ban this student?')) return;
+    await run(sb.rpc('owner_set_ban',{p_id:b.dataset.b,p_ban:ban}));ownerView()});
+  each(v,'[data-d]',b=>b.onclick=async()=>{
+    if(!confirm('Delete this student and all of their quiz results? This cannot be undone.')) return;
+    await run(sb.rpc('owner_delete_student',{p_id:b.dataset.d}));ownerView()});
+}async function tLectures(v){
   const subs=await run(sb.from('subjects').select('*').order('level'));
   const rows=await run(sb.from('lectures').select('*,subjects(title,level)').order('created_at',{ascending:false}));
   v.innerHTML=`<form id="f" class="row"><select name="sid" required>${subs.map(s=>`<option value="${s.id}">L${s.level}: ${esc(s.title)}</option>`).join('')}</select><input name="title" placeholder="Lecture title" required><input name="file" type="file" required><button class="pri">Upload</button></form>`
