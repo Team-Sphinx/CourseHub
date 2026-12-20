@@ -65,7 +65,7 @@ async function loginView(){
   <form id="sf" class="col">
     <input name="name" placeholder="Full name (three parts)" required autocomplete="off">
     <input name="nid" placeholder="ID number (English digits only)" inputmode="numeric" required autocomplete="off">
-    <input name="code" placeholder="One-time access code (first time only)" autocomplete="off">
+    <input name="code" placeholder="Level code (first time only)" autocomplete="off">
     <button class="pri">Sign in</button>
   </form>
   <h2>Instructor</h2>
@@ -119,11 +119,22 @@ async function tSubjects(v){
 }
 
 async function tCodes(v){
-  const rows=await run(sb.from('access_codes').select('*').order('created_at',{ascending:false}).limit(200));
-  v.innerHTML=`<form id="f" class="row"><select name="kind"><option value="enroll">Sign-in code</option><option value="switch">Level switch / reset code</option></select><select name="level">${lvOpts()}</select><input name="n" type="number" min="1" max="100" value="5"><button class="pri">Generate</button></form>
-  <table><tr><th>Code</th><th>Type</th><th>Level</th><th>Status</th></tr>${rows.map(r=>`<tr><td><code>${r.code}</code></td><td>${r.kind}</td><td>${r.level}</td><td>${r.used_at?'used':'available'}</td></tr>`).join('')}</table>`;
-  $('#f',v).onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);
-    await run(sb.rpc('generate_codes',{p_kind:f.get('kind'),p_level:+f.get('level'),p_count:+f.get('n')}));ownerView()};
+  const lc=await run(sb.from('level_codes').select('*'));
+  const by={};lc.forEach(r=>by[r.level]=r);
+  const old=await run(sb.from('access_codes').select('*').order('created_at',{ascending:false}).limit(200));
+  v.innerHTML=`<h2>Level codes</h2><p class="mut">One shared code per level. Students use it to sign in the first time or to add a level.</p>
+  <table><tr><th>Level</th><th>Code</th><th>Status</th><th></th></tr>${[0,1,2,3,4].map(l=>{const r=by[l];return `<tr><td>Level ${l}</td><td>${r?`<code>${esc(r.code)}</code>`:'<span class="mut">not set</span>'}</td><td>${r?(r.active?'on':'off'):''}</td><td><button data-n="${l}">${r?'Change':'Create'}</button> ${r?`<button data-t="${l}" data-a="${r.active}">${r.active?'Turn off':'Turn on'}</button>`:''}</td></tr>`}).join('')}</table>
+  ${old.length?`<h2>Old one-time codes</h2><table><tr><th>Code</th><th>Type</th><th>Level</th><th>Status</th><th></th></tr>${old.map(r=>`<tr><td><code>${esc(r.code)}</code></td><td>${esc(r.kind)}</td><td>${r.level}</td><td>${r.used_at?'used':'available'}</td><td><button data-x="${r.id}">Delete</button></td></tr>`).join('')}</table>`:''}`;
+  each(v,'[data-n]',b=>b.onclick=async()=>{
+    const c=prompt('Type the code for Level '+b.dataset.n+', or leave empty to generate one');
+    if(c===null) return;
+    const out=await run(sb.rpc('owner_set_level_code',{p_level:+b.dataset.n,p_code:c.trim()}));
+    alert('Level '+b.dataset.n+' code: '+out);ownerView()});
+  each(v,'[data-t]',b=>b.onclick=async()=>{
+    await run(sb.rpc('owner_toggle_level_code',{p_level:+b.dataset.t,p_active:b.dataset.a!=='true'}));ownerView()});
+  each(v,'[data-x]',b=>b.onclick=async()=>{
+    if(!confirm('Delete this code?')) return;
+    await run(sb.rpc('owner_delete_code',{p_id:b.dataset.x}));ownerView()});
 }
 
 async function tStudents(v){
@@ -156,12 +167,13 @@ async function tQuizzes(v){
   const subs=await run(sb.from('subjects').select('*').order('level'));
   const rows=await run(sb.from('quizzes').select('*,subjects(title,level)').order('title'));
   v.innerHTML=`<form id="f" class="row"><select name="sid" required>${subs.map(s=>`<option value="${s.id}">L${s.level}: ${esc(s.title)}</option>`).join('')}</select><input name="title" placeholder="Quiz title" required>
-  <label><input type="checkbox" name="sq"> Shuffle questions</label><label><input type="checkbox" name="sa"> Shuffle answers</label><button class="pri">Create quiz</button></form>`
-  +(rows.map(r=>`<div class="item"><span>L${r.subjects.level} ${esc(r.subjects.title)}: ${esc(r.title)} <span class="mut">${r.shuffle_questions?'· shuffled questions ':''}${r.shuffle_answers?'· shuffled answers':''}</span></span><span><button data-q="${r.id}">Questions</button> <button data-p="${r.id}" data-v="${r.published}">${r.published?'Unpublish':'Publish'}</button> <button data-d="${r.id}">Delete</button></span></div>`).join('')||'<p class="mut">No quizzes yet.</p>');
+  <input name="dur" type="number" min="1" max="600" value="20" title="Minutes" style="width:90px" required><label><input type="checkbox" name="sq"> Shuffle questions</label><label><input type="checkbox" name="sa"> Shuffle answers</label><button class="pri">Create quiz</button></form>`
+  +(rows.map(r=>`<div class="item"><span>L${r.subjects.level} ${esc(r.subjects.title)}: ${esc(r.title)} <span class="mut">· ${r.duration_minutes} min ${r.shuffle_questions?'· shuffled questions ':''}${r.shuffle_answers?'· shuffled answers':''}</span></span><span><button data-q="${r.id}">Questions</button> <button data-p="${r.id}" data-v="${r.published}">${r.published?'Unpublish':'Publish'}</button> <button data-x="${r.id}">Extend</button> <button data-d="${r.id}">Delete</button></span></div>`).join('')||'<p class="mut">No quizzes yet.</p>');
   $('#f',v).onsubmit=async e=>{e.preventDefault();const f=e.target;
-    await run(sb.from('quizzes').insert({subject_id:f.sid.value,title:f.title.value.trim(),shuffle_questions:f.sq.checked,shuffle_answers:f.sa.checked}));ownerView()};
+    await run(sb.from('quizzes').insert({subject_id:f.sid.value,title:f.title.value.trim(),duration_minutes:+f.dur.value,shuffle_questions:f.sq.checked,shuffle_answers:f.sa.checked}));ownerView()};
   each(v,'[data-q]',b=>b.onclick=()=>{qz=b.dataset.q;ownerView()});
-  each(v,'[data-p]',b=>b.onclick=async()=>{await run(sb.from('quizzes').update({published:b.dataset.v!=='true'}).eq('id',b.dataset.p));ownerView()});
+  each(v,'[data-p]',b=>b.onclick=async()=>{await run(sb.rpc('owner_set_publish',{p_quiz:b.dataset.p,p_pub:b.dataset.v!=='true'}));ownerView()});
+  each(v,'[data-x]',b=>b.onclick=async()=>{const m=prompt('Extra minutes to add');if(!m)return;const n=parseInt(m,10);if(!(n>0))return alert('Enter a number of minutes.');await run(sb.rpc('owner_extend_quiz',{p_quiz:b.dataset.x,p_minutes:n}));alert('Added '+n+' minutes.');ownerView()});
   each(v,'[data-d]',b=>b.onclick=async()=>{if(confirm('Delete quiz?')){await run(sb.from('quizzes').delete().eq('id',b.dataset.d));ownerView()}});
 }
 async function tQuestions(v){
@@ -199,22 +211,47 @@ async function tAccount(v){
 
 /* ---------- Student ---------- */
 async function studentView(){
-  const subs=await run(sb.from('subjects').select('*,lectures(*),quizzes(id,title)').order('title'));
-  app.innerHTML=`<header><h1>${esc(me.full_name)}</h1><span class="mut">Level ${me.level}</span><button id="out">Sign out</button></header>
-  ${subs.map(s=>`<h2>${esc(s.title)}</h2>${s.lectures.map(l=>`<div class="item"><span>${esc(l.title)}</span><button data-o="${l.file_path}">Open lecture</button></div>`).join('')}${s.quizzes.map(q=>`<div class="item"><span>Quiz: ${esc(q.title)}</span><button class="pri" data-z="${q.id}">Start quiz</button></div>`).join('')}`).join('')||'<p class="mut">No subjects for your level yet.</p>'}
-  <h2>Change level</h2><form id="sw" class="row"><input name="code" placeholder="One-time level code" required><button>Apply code</button></form>`;
+  const lv=await run(sb.from('student_levels').select('level').order('level'));
+  const levels=lv.map(r=>r.level);
+  const subs=await run(sb.from('subjects').select('*,lectures(*),quizzes(id,title)').order('level').order('title'));
+  app.innerHTML=`<header><h1>${esc(me.full_name)}</h1><span class="mut">${levels.length?'Level '+levels.join(', '):''}</span><button id="out">Sign out</button></header>
+  ${subs.map(s=>`<h2>${esc(s.title)} <span class="mut">(Level ${s.level})</span></h2>${s.lectures.map(l=>`<div class="item"><span>${esc(l.title)}</span><button data-o="${l.file_path}">Open lecture</button></div>`).join('')}${s.quizzes.map(q=>`<div class="item"><span>Quiz: ${esc(q.title)}</span><button class="pri" data-z="${q.id}">Start quiz</button></div>`).join('')}`).join('')||'<p class="mut">No subjects for your levels yet.</p>'}
+  <h2>Add level</h2><form id="sw" class="row"><input name="code" placeholder="Level code" required autocomplete="off"><button>Add level</button></form>`;
   $('#out').onclick=logout;
   each(app,'[data-o]',b=>b.onclick=()=>openFile(b.dataset.o));
   each(app,'[data-z]',b=>b.onclick=()=>takeQuiz(b.dataset.z));
-  $('#sw').onsubmit=async e=>{e.preventDefault();await run(sb.rpc('switch_level',{p_code:e.target.code.value}));boot()};
+  $('#sw').onsubmit=async e=>{e.preventDefault();
+    const l=await run(sb.rpc('add_level',{p_code:e.target.code.value}));
+    alert('Level '+l+' added.');studentView()};
 }
 async function takeQuiz(id){
   const a=await run(sb.rpc('start_attempt',{p_quiz:id}));
-  app.innerHTML=`<h1>Quiz</h1><form id="q">${a.questions.map((q,n)=>`<fieldset><legend>${n+1}. ${esc(q.text)}</legend>${q.options.map(o=>`<label><input type="radio" name="${q.id}" value="${o.i}" required> ${esc(o.t)}</label>`).join('')}</fieldset>`).join('')}<button class="pri">Submit answers</button></form>`;
-  $('#q').onsubmit=async e=>{e.preventDefault();
-    const ans={};new FormData(e.target).forEach((v,k)=>ans[k]=+v);
-    const r=await run(sb.rpc('submit_attempt',{p_attempt:a.attempt_id,p_answers:ans}));
-    alert(`Your score: ${r.score} / ${r.total}`);studentView()};
+  let offset=new Date(a.server_now).getTime()-Date.now();
+  let endsAt=new Date(a.ends_at).getTime();
+  let done=false, timer=null, poll=null;
+  app.innerHTML=`<h1>Quiz</h1><div id="tm" style="position:sticky;top:0;background:var(--bg);padding:8px 0;font-size:1.3em;font-weight:600;color:var(--acc)"></div><form id="q">${a.questions.map((q,n)=>`<fieldset><legend>${n+1}. ${esc(q.text)}</legend>${q.options.map(o=>`<label><input type="radio" name="${q.id}" value="${o.i}"> ${esc(o.t)}</label>`).join('')}</fieldset>`).join('')}<button class="pri">Submit answers</button></form>`;
+  const form=$('#q');
+  const finish=async(auto)=>{
+    if(done) return; done=true; clearInterval(timer); clearInterval(poll);
+    const ans={};new FormData(form).forEach((v,k)=>ans[k]=+v);
+    const {data,error}=await sb.rpc('submit_attempt',{p_attempt:a.attempt_id,p_answers:ans});
+    if(error){alert(error.message);return studentView()}
+    alert((auto?'Time is up. Your answers were submitted.\n':'')+`Your score: ${data.score} / ${data.total}`);
+    studentView();
+  };
+  const tick=()=>{
+    const left=endsAt-(Date.now()+offset);
+    if(left<=0){$('#tm').textContent='00:00';return finish(true)}
+    const s=Math.floor(left/1000);
+    $('#tm').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
+  };
+  tick(); timer=setInterval(tick,500);
+  // pick up extra time added by the instructor
+  poll=setInterval(async()=>{
+    const r=await sb.rpc('attempt_deadline',{p_attempt:a.attempt_id});
+    if(!r.error && r.data){endsAt=new Date(r.data.ends_at).getTime();offset=new Date(r.data.server_now).getTime()-Date.now()}
+  },15000);
+  form.onsubmit=e=>{e.preventDefault();finish(false)};
 }
 boot();
 </script>
